@@ -16,7 +16,12 @@ runs:
       run: |
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules >/dev/null
         sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-        sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xorriso >/dev/null
+        # The runner image's package index goes stale (2026-12-04: qemu 404s),
+        # so refresh it and retry instead of failing the run.
+        for try in 1 2 3; do
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils xorriso >/dev/null && break
+          [ "$try" = 3 ] && exit 1; sleep 20
+        done
         tests/e2e/vm/run.sh --cache-keys | tee -a "$GITHUB_OUTPUT"
     # The provisioned disk is rebuilt daily, for new upstream releases and, with
     # E2E_HYPRLAND=git, for new Hyprland commits; the base image is only needed
