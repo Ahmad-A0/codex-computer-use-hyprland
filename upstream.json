@@ -3,9 +3,9 @@
   "tested": {
     "versions": {
       "chatgpt-bin": "26.1201.41126-1",
-      "hyprland": "0.57.2-3"
+      "hyprland": "0.57.2-4"
     },
-    "date": "2026-12-06",
-    "run": "https://github.com/Ahmad-A0/codex-computer-use-hyprland/actions/runs/47701780862"
+    "date": "2026-12-08",
+    "run": "https://github.com/Ahmad-A0/codex-computer-use-hyprland/actions/runs/48146919300"
   }
 }
