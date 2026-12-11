@@ -2,10 +2,10 @@
   "comment": "Upstream versions the end-to-end suite last passed with; updated by .github/workflows/watch-upstream.yml.",
   "tested": {
     "versions": {
-      "chatgpt-bin": "26.1204.51411-1",
+      "chatgpt-bin": "26.1209.21055-1",
       "hyprland": "0.57.2-4"
     },
-    "date": "2026-12-09",
-    "run": "https://github.com/Ahmad-A0/codex-computer-use-hyprland/actions/runs/48234817885"
+    "date": "2026-12-11",
+    "run": "https://github.com/Ahmad-A0/codex-computer-use-hyprland/actions/runs/48675770896"
   }
 }
