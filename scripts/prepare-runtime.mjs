@@ -104,16 +104,23 @@ function appMethods(source,file) {
 
 // The one code patch: getApp accepts an app name on Linux, resolved (and
 // launched if needed) by the backend's resolve_app command. Anchored on the
-// "linux" literal, the list_windows property and the getApp validation message;
+// Linux target ("linux" or TinySkyTarget.LINUX), the list_windows property and the getApp validation message;
 // identifiers are wildcards.
 function patchGetApp(source,file) {
   const id='[\\w$]+';
   const validators=[...source.matchAll(new RegExp(`(?:function\\s+(${id})\\s*\\(|\\b(${id})\\s*=\\s*(?:function\\s*)?\\()(?:(?!function\\b)[\\s\\S]){0,600}?getApp requires \\{ windowId \\}`,'g'))];
   if(validators.length!==1) throw layout(`${file}: expected one getApp { windowId } validator, found ${validators.length}.`);
   const validator=validators[0][1]??validators[0][2];
-  const branch=source.match(/\bcase\s*"linux"\s*:([\s\S]*?)(?=\bcase\s*"|\bdefault\s*:)/);
+  // The Linux target is written either as the "linux" literal or as the LINUX
+  // property of the imported TinySkyTarget enum (local alias resolved from the
+  // import statement, since only the export name survives minification).
+  const linuxTarget=['"linux"'];
+  const enumImport=source.match(new RegExp(`\\bimport\\s*\\{[^}]*?\\bTinySkyTarget(?:\\s+as\\s+(${id}))?\\s*[,}][^;]*?from\\s*["'][^"']*TinySkyTarget\\.js["']`));
+  if(enumImport) linuxTarget.push(`${(enumImport[1]??'TinySkyTarget').replace(/\$/g,'\\$')}\\s*\\.\\s*LINUX\\b`);
+  const linuxCase=`(?:${linuxTarget.join('|')})`;
+  const branch=source.match(new RegExp(`\\bcase\\s*${linuxCase}\\s*:([\\s\\S]*?)(?=\\bcase\\b|\\bdefault\\s*:)`));
   if(!branch) throw layout(`${file}: the "linux" getApp branch is missing.`);
-  const calls=[...branch[1].matchAll(new RegExp(`\\b${validator.replace(/\$/g,'\\$')}\\s*\\(\\s*(${id})\\s*,\\s*"linux"\\s*\\)`,'g'))];
+  const calls=[...branch[1].matchAll(new RegExp(`\\b${validator.replace(/\$/g,'\\$')}\\s*\\(\\s*(${id})\\s*,\\s*${linuxCase}\\s*\\)`,'g'))];
   const lister=branch[1].match(new RegExp(`\\b(yield|await)\\s+(${id})\\s*\\.\\s*list_windows\\s*\\(`));
   if(calls.length!==1||!lister) throw layout(`${file}: the Linux getApp no longer validates { windowId } and lists windows.`);
   const [call,target]=calls[0],[,wait,computer]=lister;
