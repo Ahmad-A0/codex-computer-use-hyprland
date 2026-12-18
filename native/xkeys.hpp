@@ -3,8 +3,8 @@
 // replaces with the Wayland seat's current keymap. After a virtual keyboard such
 // as wtype types, that map holds only wtype's keys. A keysym missing from it is
 // bound for this run to a core key without symbols (the core keyboard only, so
-// physical keyboards and other devices keep their maps) and restored exactly
-// afterwards: on success, on errors (destructor), and after a killed helper by
+// physical keyboards and other devices keep their maps) and returned to no
+// symbols afterwards: on success, on errors (destructor), and after a killed helper by
 // the next run, from a root-window journal. A new seat keymap replaces the whole
 // map; bindings it replaced are never "restored" over it. (The X server's
 // keysym update also resets the core keyboard's per-key autorepeat flags to its
@@ -58,7 +58,7 @@ class XKeys {
    for(int c=map->max_key_code;c>=map->min_key_code && !code;--c)if(spare(c,true))code=c;
    for(int c=map->max_key_code;c>=map->min_key_code && !code;--c)if(spare(c,false))code=c;
    if(!code)throw std::runtime_error("No free X11 keycode to bind "+name(sym));
-   bind(code,sym);return {unsigned(code),0};
+   bind(code,sym);return {unsigned(code),symAt(map,code,0)==sym?0u:ShiftMask};
   }
   // Private-keyboard keycode of a modifier key (it sets the event state); the
   // core map gets the modifier's keysym there too when that key is unbound.
@@ -80,7 +80,8 @@ class XKeys {
    if(bindings.empty())return;
    settle();refresh();
    Trap trap(d);
-   for(auto it=bindings.rbegin();it!=bindings.rend();++it){XkbGetKeySyms(d,it->code,1,map);if(bound(it->code,it->sym))write(it->code,it->original);}
+   reload();
+   for(auto it=bindings.rbegin();it!=bindings.rend();++it)if(bound(it->code,it->sym))write(it->code,NoSymbol);
    bindings.clear();XDeleteProperty(d,DefaultRootWindow(d),journal);
   }
 
@@ -88,8 +89,8 @@ class XKeys {
   struct Binding {int code;KeySym sym;XkbSymMapRec original;};
   // Collects X errors of keymap requests instead of Xlib's default exit.
   struct Trap {
-   static inline int code=0;XErrorHandler previous;Display* d;
-   explicit Trap(Display* d):d(d){XSync(d,False);code=0;previous=XSetErrorHandler([](Display*,XErrorEvent* e){code=e->error_code;return 0;});}
+   static inline int code=0,request=0,minor=0;XErrorHandler previous;Display* d;
+   explicit Trap(Display* d):d(d){XSync(d,False);code=0;previous=XSetErrorHandler([](Display*,XErrorEvent* e){if(!code)code=e->error_code,request=e->request_code,minor=e->minor_code;return 0;});}
    ~Trap(){XSync(d,False);XSetErrorHandler(previous);}
   };
   Display* d;Window target;std::vector<unsigned> down;int opcode=0,eventBase=0,core=0;Atom journal;
@@ -107,7 +108,13 @@ class XKeys {
    return level<XkbKeyGroupsWidth(x,code)?XkbKeySymsPtr(x,code)[level]:NoSymbol;
   }
   static bool empty(XkbDescPtr x,int code){for(int i=0;i<XkbKeyNumSyms(x,code);++i)if(XkbKeySymsPtr(x,code)[i]!=NoSymbol)return false;return true;}
-  bool bound(int code,KeySym sym){return XkbKeyNumGroups(map,code)==1 && XkbKeyNumSyms(map,code)==1 && map->map->key_sym_map[code].kt_index[0]==XkbOneLevelIndex && XkbKeySymsPtr(map,code)[0]==sym;}
+  // What a binding leaves: one group holding sym (the server adds the other
+  // case of a letter as its Shift level).
+  bool bound(int code,KeySym sym){
+   if(XkbKeyNumGroups(map,code)!=1||(symAt(map,code,0)!=sym && symAt(map,code,1)!=sym))return false;
+   for(int i=2;i<XkbKeyNumSyms(map,code);++i)if(XkbKeySymsPtr(map,code)[i]!=NoSymbol)return false;
+   return true;
+  }
   // A core key without symbols, not held, whose private key changes no state.
   bool spare(int code,bool unusedPrivately){
    if(code<8||!empty(map,code)||std::find(down.begin(),down.end(),unsigned(code))!=down.end())return false;
@@ -123,16 +130,20 @@ class XKeys {
    while(XEventsQueued(d,QueuedAfterReading)){XEvent e;XNextEvent(d,&e);if(e.type==eventBase && reinterpret_cast<XkbAnyEvent*>(&e)->xkb_type==XkbNewKeyboardNotify)replaced=true;}
    if(!replaced)return;
    bindings.clear();XDeleteProperty(d,DefaultRootWindow(d),journal);
-   auto* fresh=fetch(core,XkbKeyTypesMask|XkbKeySymsMask);XkbFreeKeyboard(map,0,True);map=fresh;
+   reload();
   }
-  // Set one key's symbols; the keys we bind or restore have only NoSymbol.
-  void write(int code,const XkbSymMapRec& entry,KeySym sym=NoSymbol){
-   int count=entry.width*XkbNumGroups(entry.group_info);
-   if(!XkbResizeKeySyms(map,code,count))throw std::runtime_error("Cannot resize the X11 keyboard map");
-   auto& m=map->map->key_sym_map[code];std::memcpy(m.kt_index,entry.kt_index,sizeof m.kt_index);m.group_info=entry.group_info;m.width=entry.width;
-   for(int i=0;i<count;++i)XkbKeySymsPtr(map,code)[i]=i?NoSymbol:sym;
-   XkbMapChangesRec changes{};changes.changed=XkbKeySymsMask;changes.first_key_sym=code;changes.num_key_syms=1;
-   XkbChangeMap(d,map,&changes);
+  // Reread the core map (Xlib's partial XkbGetKeySyms update fails with
+  // BadAlloc when a key that had no symbols gets some).
+  void reload(){auto* fresh=fetch(core,XkbKeyTypesMask|XkbKeySymsMask);XkbFreeKeyboard(map,0,True);map=fresh;}
+  // Set one key of the core keyboard to sym, or back to no symbols. XWayland
+  // 26.1 refuses XKB keymap requests on its seat keyboards (BadAccess), so this
+  // is the XInput ChangeDeviceKeyMapping request for that one device: the
+  // server derives the XKB key type from the symbol, notifies clients as for
+  // XkbSetMap, and leaves the slaves (physical keyboards) alone.
+  void write(int code,KeySym sym){
+   XDevice device{};device.device_id=core;KeySym syms[1]={sym};
+   XChangeDeviceKeyMapping(d,&device,code,1,syms,1);XSync(d,False);
+   reload();
   }
   // Checksum of the core map apart from the bound keys: the journal applies
   // only while no new seat keymap has replaced the one it was written for.
@@ -155,10 +166,8 @@ class XKeys {
    bindings.push_back({code,sym,map->map->key_sym_map[code]});
    auto e=entries();  // Written first, so a killed helper's binding is undone.
    XChangeProperty(d,DefaultRootWindow(d),journal,XA_INTEGER,32,PropModeReplace,reinterpret_cast<unsigned char*>(e.data()),e.size());
-   XkbSymMapRec one{};one.kt_index[0]=XkbOneLevelIndex;one.width=1;
-   one.group_info=XkbSetGroupInfo(1,XkbOutOfRangeGroupInfo(bindings.back().original.group_info),XkbOutOfRangeGroupNumber(bindings.back().original.group_info));
-   Trap trap(d);write(code,one,sym);XSync(d,False);
-   if(Trap::code){bindings.pop_back();XkbGetKeySyms(d,code,1,map);throw std::runtime_error("Cannot bind X11 key "+name(sym));}
+   Trap trap(d);write(code,sym);
+   if(Trap::code||!bound(code,sym)){bindings.pop_back();throw std::runtime_error("Cannot bind X11 key "+name(sym)+" (X error "+std::to_string(Trap::code)+", request "+std::to_string(Trap::request)+"."+std::to_string(Trap::minor)+")");}
   }
   // Bindings of a killed helper: undo those its keymap still holds.
   void recover(){
@@ -169,9 +178,7 @@ class XKeys {
     Trap trap(d);
     for(size_t i=1;i+3<e.size();i+=4){int code=e[i];
      if(code<map->min_key_code||code>map->max_key_code||!bound(code,e[i+1]))continue;
-     XkbSymMapRec o{};o.group_info=e[i+2]&0xff;o.width=(e[i+2]>>8)&0xff;for(int g=0;g<4;++g)o.kt_index[g]=(e[i+3]>>(8*g))&0xff;
-     if(XkbNumGroups(o.group_info)>XkbNumKbdGroups)continue;
-     write(code,o);}
+     write(code,NoSymbol);}
    }
    XDeleteProperty(d,DefaultRootWindow(d),journal);
   }
